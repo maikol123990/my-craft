@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>My Craft - Better Visibility</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', monospace; cursor: none; }
+        #loading-screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: #1a1a1a; color: white; z-index: 100;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+        }
+        #bar-container { width: 300px; height: 12px; background: #333; border: 2px solid #fff; margin-top: 20px; }
+        #bar-fill { width: 0%; height: 100%; background: #3d8c40; }
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 20px; height: 20px;
+            transform: translate(-50%, -50%); pointer-events: none; z-index: 10;
+        }
+        #crosshair::before, #crosshair::after {
+            content: ''; position: absolute; background: white; mix-blend-mode: difference;
+        }
+        #crosshair::before { top: 0; left: 9px; width: 2px; height: 20px; }
+        #crosshair::after { top: 9px; left: 0; width: 20px; height: 2px; }
+        #inventory {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 4px; background: rgba(0,0,0,0.6); padding: 6px; border: 4px solid #8b8b8b;
+        }
+        .slot { 
+            width: 70px; height: 70px; background: #8b8b8b; border: 4px solid #373737;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            color: white; font-size: 11px; font-weight: bold; text-shadow: 2px 2px #000;
+        }
+        .active { border-color: #ffffff; background: #afafaf; transform: scale(1.1); z-index: 5; }
+    </style>
+</head>
+<body>
+    <div id="loading-screen">
+        <h1 id="status-text">ENHANCING GRASS...</h1>
+        <div id="bar-container"><div id="bar-fill"></div></div>
+    </div>
+    <div id="crosshair"></div>
+    <div id="inventory">
+        <div id="slot1" class="slot active"><span>1</span><span>GRASS</span></div>
+        <div id="slot2" class="slot"><span>2</span><span>BIRCH</span></div>
+        <div id="slot3" class="slot"><span>3</span><span>STONE</span></div>
+    </div>
+
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://esm.sh/three@0.160.0",
+            "three/addons/": "https://esm.sh/three@0.160.0/examples/jsm/"
+        }
+    }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        const scene = new THREE.Scene();
+        
+        // --- 1. DEPTH & FOG ---
+        // Fog makes it easier to see the edges of blocks in the distance
+        scene.fog = new THREE.Fog(0x7fbfff, 10, 50);
+
+        // --- 2. SKY GRADIENT ---
+        const vertexShader = `varying vec3 vWorldPosition; void main() { vec4 worldPosition = modelMatrix * vec4( position, 1.0 ); vWorldPosition = worldPosition.xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }`;
+        const fragmentShader = `uniform vec3 topColor; uniform vec3 bottomColor; varying vec3 vWorldPosition; void main() { float h = normalize( vWorldPosition ).y; gl_FragColor = vec4( mix( bottomColor, topColor, max( h, 0.0 ) ), 1.0 ); }`;
+        const skyGeo = new THREE.SphereGeometry(500, 32, 15);
+        const skyMat = new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: { topColor: { value: new THREE.Color(0x0077ff) }, bottomColor: { value: new THREE.Color(0xffffff) } }, side: THREE.BackSide });
+        scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+        
+        // Stronger light to show block edges better
+        const ambientLight = new THREE.AmbientLight(0xffffff, 1.2);
+        scene.add(ambientLight);
+        const sunLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        sunLight.position.set(5, 10, 7.5);
+        scene.add(sunLight);
+
+        // --- 3. BETTER GRASS GENERATOR ---
+        function createFallbackGrass() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 16; canvas.height = 16;
+            const ctx = canvas.getContext('2d');
+            // Base Green
+            ctx.fillStyle = '#5da351';
+            ctx.fillRect(0,0,16,16);
+            // Add darker/lighter pixels so we can see the grid
+            for(let i=0; i<60; i++) {
+                ctx.fillStyle = Math.random() > 0.5 ? '#4a8241' : '#6ab05d';
+                ctx.fillRect(Math.floor(Math.random()*16), Math.floor(Math.random()*16), 1, 1);
+            }
+            const t = new THREE.CanvasTexture(canvas);
+            t.magFilter = THREE.NearestFilter;
+            return t;
+        }
+
+        const loader = new THREE.TextureLoader();
+        function loadPixelTex(path, material, isGrass = false) {
+            loader.load(path, 
+                (texture) => {
+                    texture.magFilter = THREE.NearestFilter;
+                    texture.minFilter = THREE.NearestFilter;
+                    material.map = texture;
+                    material.needsUpdate = true;
+                },
+                undefined,
+                () => { if(isGrass) material.map = createFallbackGrass(); }
+            );
+        }
+
+        const matGrass = new THREE.MeshLambertMaterial({ color: 0xffffff, map: createFallbackGrass() });
+        const matStone = new THREE.MeshLambertMaterial({ color: 0x808080 });
+        const matBirchSide = new THREE.MeshLambertMaterial({ color: 0xffffff });
+        const matBirchTop = new THREE.MeshLambertMaterial({ color: 0xd7c4a5 });
+
+        loadPixelTex('assets/grass.png', matGrass, true);
+        loadPixelTex('assets/stone.png', matStone);
+        loadPixelTex('assets/birch_log.png', matBirchSide);
+        loadPixelTex('assets/birch_log_top.png', matBirchTop);
+
+        const matBirch = [matBirchSide, matBirchSide, matBirchTop, matBirchTop, matBirchSide, matBirchSide];
+        const invMats = [matGrass, matBirch, matStone];
+
+        // --- 4. WORLD ---
+        const blocks = [];
+        const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+
+        async function generateWorld() {
+            const size = 15;
+            let count = 0;
+            let total = (size * 2 + 1) ** 2;
+            let spawnY = 5;
+
+            for (let x = -size; x <= size; x++) {
+                for (let z = -size; z <= size; z++) {
+                    let h = Math.floor(Math.sin(x/6) * 2 + Math.cos(z/6) * 2);
+                    if (x === 0 && z === 0) spawnY = h + 2.6;
+
+                    for(let y = -2; y <= h; y++) {
+                        const m = new THREE.Mesh(boxGeo, (y === h) ? matGrass : matStone);
+                        m.position.set(x, y, z); scene.add(m); blocks.push(m);
+                    }
+
+                    if (count++ % 20 === 0) {
+                        document.getElementById('bar-fill').style.width = Math.floor((count / total) * 100) + '%';
+                        await new Promise(r => setTimeout(r, 1));
+                    }
+                }
+            }
+            camera.position.set(0, spawnY, 0);
+            document.getElementById('status-text').innerText = "WORLD READY";
+            document.getElementById('loading-screen').onclick = () => {
+                document.getElementById('loading-screen').style.display = 'none';
+                controls.lock();
+            };
+        }
+
+        const controls = new PointerLockControls(camera, document.body);
+        let keys = {};
+        let velocity = new THREE.Vector3();
+        let canJump = false;
+        let activeIdx = 0;
+
+        document.onkeydown = (e) => {
+            keys[e.code] = true;
+            if(e.key === '1') { activeIdx = 0; updateUI(); }
+            if(e.key === '2') { activeIdx = 1; updateUI(); }
+            if(e.key === '3') { activeIdx = 2; updateUI(); }
+            if(e.code === 'Space' && canJump) { velocity.y = 10; canJump = false; }
+        };
+        document.onkeyup = (e) => keys[e.code] = false;
+        function updateUI() { document.querySelectorAll('.slot').forEach((s, i) => s.classList.toggle('active', i === activeIdx)); }
+
+        const ray = new THREE.Raycaster();
+        window.onmousedown = (e) => {
+            if(!controls.isLocked) return;
+            ray.setFromCamera(new THREE.Vector2(0,0), camera);
+            const hits = ray.intersectObjects(blocks);
+            if(hits.length > 0) {
+                if(e.button === 0) {
+                    scene.remove(hits[0].object);
+                    blocks.splice(blocks.indexOf(hits[0].object), 1);
+                } else {
+                    const p = new THREE.Vector3().copy(hits[0].object.position).add(hits[0].face.normal);
+                    const b = new THREE.Mesh(boxGeo, invMats[activeIdx]);
+                    b.position.set(Math.round(p.x), Math.round(p.y), Math.round(p.z));
+                    scene.add(b); blocks.push(b);
+                }
+            }
+        };
+
+        let prevTime = performance.now();
+        function animate() {
+            requestAnimationFrame(animate);
+            if (controls.isLocked) {
+                const time = performance.now();
+                const delta = Math.min((time - prevTime) / 1000, 0.1);
+                prevTime = time;
+                velocity.y -= 28 * delta;
+                camera.position.y += velocity.y * delta;
+                canJump = false;
+                for (let b of blocks) {
+                    const dx = Math.abs(camera.position.x - b.position.x);
+                    const dz = Math.abs(camera.position.z - b.position.z);
+                    if (dx < 0.7 && dz < 0.7) {
+                        const feet = camera.position.y - 1.6;
+                        if (feet < b.position.y + 0.5 && feet > b.position.y - 0.5 && velocity.y <= 0) {
+                            camera.position.y = b.position.y + 0.5 + 1.6;
+                            velocity.y = 0; canJump = true;
+                        }
+                    }
+                }
+                const speed = 6 * delta;
+                if (keys['KeyW']) controls.moveForward(speed);
+                if (keys['KeyS']) controls.moveForward(-speed);
+                if (keys['KeyA']) controls.moveRight(-speed);
+                if (keys['KeyD']) controls.moveRight(speed);
+            }
+            renderer.render(scene, camera);
+        }
+        generateWorld();
+        animate();
+    </script>
+</body>
+</html>
